@@ -2,7 +2,8 @@
 
 If a task is in progress or in review, keep it. Otherwise take the next scored
 todo, estimate it before assignment, then follow assign → review → ship or
-reject. Blocking parks the open task so another scored todo can be estimated.
+reject. Blocking parks the open task. Resume sends it back to todo, or to
+in progress when nothing else is open.
 """
 
 from __future__ import annotations
@@ -45,6 +46,12 @@ class Loop:
 
     def block(self, task_id: str, reason: str) -> dict:
         return self.queue.block(task_id, reason)
+
+    def resume(self, task_id: str, *, to: str = "todo") -> dict:
+        return self.queue.resume(task_id, to=to)
+
+    def set_score(self, task_id: str, score: int, score_detail: dict | None = None) -> dict:
+        return self.queue.set_score(task_id, score, score_detail)
 
     def propose(
         self,

@@ -28,6 +28,8 @@ _WRITABLE = {
     "decision",
     "decision_note",
     "estimate",
+    "score",
+    "score_detail",
     "status",
     "updated_at",
 }
@@ -119,6 +121,12 @@ def _text(value: object, label: str, *, minimum: int = 1, limit: int = 2000) -> 
     return text
 
 
+def _score_value(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("Score must be a non-negative integer")
+    return value
+
+
 def _links(value: object) -> list[str]:
     if value is None:
         return []
@@ -148,9 +156,15 @@ class TaskQueue:
         seed: bool = True,
         rejections_path: str | Path | None = None,
     ):
+        owns_runtime = path is None
         self.path = Path(path) if path is not None else runtime_dir() / "wayalabs.db"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.parent.chmod(0o700)
+        parent = self.path.parent
+        created_parent = not parent.exists()
+        parent.mkdir(parents=True, exist_ok=True)
+        # Only a runtime directory this package creates is tightened.
+        # An existing shared parent, including /tmp, keeps its mode.
+        if owns_runtime and created_parent:
+            parent.chmod(0o700)
         log_path = (
             Path(rejections_path)
             if rejections_path is not None
@@ -213,15 +227,15 @@ class TaskQueue:
         title: str,
         owner_agent: str,
         acceptance_criteria: str,
+        score: int,
         artifact_links: list[str] | None = None,
-        score: int | None = None,
         score_detail: dict | None = None,
         category: str | None = None,
         principal: str = PRINCIPAL,
         estimate: str | None = None,
         task_id: str | None = None,
     ) -> dict:
-        """Add a todo. Callers cannot insert a second open task through this method."""
+        """Add a scored todo. A missing score is rejected; the loop cannot schedule it."""
         cleaned_title = _text(title, "Title", minimum=3, limit=200)
         owner = require_owner(owner_agent)
         principal_id = require_principal(principal)
@@ -229,10 +243,7 @@ class TaskQueue:
         links = _links(artifact_links)
         if category is not None and category not in CATEGORIES:
             raise ValueError("Unknown proposal category")
-        if score is not None and (
-            isinstance(score, bool) or not isinstance(score, int) or score < 0
-        ):
-            raise ValueError("Score must be a non-negative integer")
+        points = _score_value(score)
         if estimate is not None:
             estimate = _text(estimate, "Estimate", limit=500)
         if score_detail is not None and not isinstance(score_detail, dict):
@@ -260,7 +271,7 @@ class TaskQueue:
                     criteria,
                     json.dumps(links),
                     estimate,
-                    score,
+                    points,
                     json.dumps(score_detail) if score_detail is not None else None,
                     category,
                     None,
@@ -309,8 +320,25 @@ class TaskQueue:
             ).fetchone()
         return _public(row) if row is not None else None
 
+    def set_score(self, task_id: str, score: int, score_detail: dict | None = None) -> dict:
+        """Record a score on a todo or blocked task so the loop can schedule it."""
+        points = _score_value(score)
+        if score_detail is not None and not isinstance(score_detail, dict):
+            raise ValueError("Score detail must be an object")
+
+        def apply(task: dict, db: sqlite3.Connection) -> dict:
+            del db
+            if task["status"] not in ("todo", "blocked"):
+                raise ValueError("Only a waiting task can be scored")
+            changes: dict = {"score": points}
+            if score_detail is not None:
+                changes["score_detail"] = score_detail
+            return changes
+
+        return self._mutate(task_id, apply)
+
     def next_todo(self) -> dict | None:
-        """Highest scored todo. Unscored rows wait until they have a score."""
+        """Highest scored todo."""
         with closing(self.connect()) as db:
             row = db.execute(
                 """
@@ -388,6 +416,33 @@ class TaskQueue:
 
         return self._mutate(task_id, apply)
 
+    def resume(self, task_id: str, *, to: str = "todo") -> dict:
+        """Return a blocked task to the loop.
+
+        ``todo`` puts it back in the scored queue. ``in_progress`` continues it
+        immediately, and only when no other task is open.
+        """
+        if to not in ("todo", "in_progress"):
+            raise ValueError("A blocked task resumes to todo or in progress")
+
+        def apply(task: dict, db: sqlite3.Connection) -> dict:
+            if task["status"] != "blocked":
+                raise ValueError("Only a blocked task can be resumed")
+            if to == "todo":
+                return {"status": "todo", "blocked_reason": None}
+            if not (task.get("estimate") or "").strip():
+                raise ValueError("Estimate the task before assigning it")
+            if task.get("score") is None:
+                raise ValueError("Only a scored todo can be assigned")
+            open_row = db.execute(
+                "SELECT id FROM tasks WHERE status IN ('in_progress', 'review')"
+            ).fetchone()
+            if open_row is not None:
+                raise ValueError("A task is already open")
+            return {"status": "in_progress", "blocked_reason": None}
+
+        return self._mutate(task_id, apply)
+
     def add_artifact(self, task_id: str, link: str) -> dict:
         cleaned = _text(link, "Artifact link", limit=500)
 
@@ -427,10 +482,7 @@ class TaskQueue:
             if unknown:
                 raise ValueError("Unknown task fields")
             columns = list(changes)
-            values = [
-                json.dumps(changes[column]) if column == "artifact_links" else changes[column]
-                for column in columns
-            ]
+            values = [_stored(column, changes[column]) for column in columns]
             assignments = ", ".join(f"{column}=?" for column in columns)
             try:
                 db.execute(
@@ -440,6 +492,14 @@ class TaskQueue:
             except sqlite3.IntegrityError as exc:
                 raise ValueError("A task is already open") from exc
         return self.get(task_id)
+
+
+def _stored(column: str, value: object) -> object:
+    if column == "artifact_links":
+        return json.dumps(value)
+    if column == "score_detail" and not isinstance(value, str):
+        return json.dumps(value) if value is not None else None
+    return value
 
 
 def _title_taken(db: sqlite3.Connection, title: str) -> bool:

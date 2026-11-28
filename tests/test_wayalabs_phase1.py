@@ -3,6 +3,7 @@
 import ast
 import json
 import socket
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -331,6 +332,109 @@ def test_reject_decision_is_recorded_and_blocks_the_same_proposal(tmp_path):
     assert len(queue.rejections.read()) == 1
     assert queue.find_by_title("Ledger bridge for shop invoices")["decision"] == "reject"
     assert loop.step()["action"] == "idle"
+
+
+def test_blocked_task_resumes_to_todo_or_in_progress(tmp_path):
+    queue = _queue(tmp_path)
+    first = queue.add(
+        title="Blocked private patch",
+        owner_agent="builder",
+        acceptance_criteria=CRITERIA,
+        score=2,
+        estimate="one private iteration",
+    )
+    second = queue.add(
+        title="Other private patch",
+        owner_agent="builder",
+        acceptance_criteria=CRITERIA,
+        score=1,
+        estimate="one private iteration",
+    )
+    loop = Loop(queue)
+    assert loop.step()["task"]["id"] == first["id"]
+    loop.block(first["id"], "Waiting on a private input that is not here.")
+    assert loop.step()["task"]["id"] == second["id"]
+    with pytest.raises(ValueError, match="already open"):
+        loop.resume(first["id"], to="in_progress")
+    resumed = loop.resume(first["id"])
+    assert resumed["status"] == "todo"
+    assert resumed["blocked_reason"] is None
+    assert loop.step()["action"] == "continue"
+    assert loop.step()["task"]["id"] == second["id"]
+    loop.submit_for_review(second["id"])
+    loop.ship(second["id"])
+    nxt = loop.step()
+    assert nxt["action"] == "assign"
+    assert nxt["task"]["id"] == first["id"]
+    assert nxt["task"]["status"] == "in_progress"
+    loop.block(first["id"], "Waiting on a private input that is not here.")
+    assert queue.active() is None
+    continued = loop.resume(first["id"], to="in_progress")
+    assert continued["status"] == "in_progress"
+    assert continued["blocked_reason"] is None
+    assert loop.step()["action"] == "continue"
+    assert loop.step()["task"]["id"] == first["id"]
+
+
+def test_score_is_required_and_update_makes_a_task_schedulable(tmp_path):
+    queue = _queue(tmp_path)
+    with pytest.raises(ValueError, match="Score"):
+        queue.add(
+            title="No score yet",
+            owner_agent="builder",
+            acceptance_criteria=CRITERIA,
+            score=None,
+        )
+    with closing(queue.connect()) as db, db:
+        db.execute(
+            """
+            INSERT INTO tasks (
+                id, title, owner_agent, principal, status, acceptance_criteria,
+                artifact_links, estimate, score, score_detail, category, decision,
+                decision_note, blocked_reason, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                "legacy",
+                "Legacy unscored task",
+                "builder",
+                "wayalabs",
+                "todo",
+                CRITERIA,
+                "[]",
+                "one private iteration",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+    loop = Loop(queue)
+    assert loop.step()["action"] == "idle"
+    updated = loop.set_score("legacy", 3, {"source": "score"})
+    assert updated["score"] == 3
+    assert updated["score_detail"] == {"source": "score"}
+    assigned = loop.step()
+    assert assigned["action"] == "assign"
+    assert assigned["task"]["id"] == "legacy"
+    assert assigned["task"]["status"] == "in_progress"
+
+
+def test_existing_parent_directory_mode_is_left_alone(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    TaskQueue(shared / "wayalabs.db", seed=False)
+    assert shared.stat().st_mode & 0o777 == 0o755
+    runtime = tmp_path / "fresh-runtime"
+    monkeypatch.setenv("APP_RUNTIME_DIR", str(runtime))
+    TaskQueue(seed=False)
+    assert runtime.is_dir()
+    assert runtime.stat().st_mode & 0o777 == 0o700
 
 
 def test_loop_does_not_use_the_network(tmp_path, monkeypatch):
