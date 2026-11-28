@@ -1,0 +1,350 @@
+"""Wayalabs phase 1: queue, one-task loop, rejection log, and identity wake-up."""
+
+import ast
+import json
+import socket
+from pathlib import Path
+
+import pytest
+
+from wayalabs.identity import wake_up
+from wayalabs.loop import Loop, start
+from wayalabs.queue import STATUSES, TaskQueue
+from wayalabs.score import (
+    CATEGORIES,
+    CATEGORY_REASON,
+    GAP_REASON,
+    SELL_REASON,
+    USER_REASON,
+    Proposal,
+    RejectionLog,
+    score_proposal,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "wayalabs"
+CRITERIA = "Acceptance is a private plan or patch with a recorded ship or reject decision."
+
+
+def _proposal(**overrides) -> Proposal:
+    data = {
+        "title": "Ledger bridge for shop invoices",
+        "category": "integration_bridge",
+        "genuine_gap": True,
+        "gap_evidence": "Shops retype paid invoices into the ledger every evening.",
+        "daily_user": "bookkeeper posting a shop's paid invoices every evening",
+        "sells_without_edward": True,
+    }
+    data.update(overrides)
+    return Proposal(**data)
+
+
+def _queue(tmp_path, *, seed: bool = False) -> TaskQueue:
+    return TaskQueue(tmp_path / "wayalabs.db", seed=seed)
+
+
+def test_wake_up_is_wayalabs_not_a_client_company(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_RUNTIME_DIR", str(tmp_path / "runtime"))
+    session = wake_up()
+    assert session.principal == "wayalabs"
+    assert session.mission == "Generate sellable software products and research."
+    assert "you are" not in session.mission.lower()
+    assert session.client_company is None
+    assert session.is_client_company is False
+    assert session.scenario_kind == "wayalabs"
+    assert set(session.specialists) == {"research_lead", "builder", "reviewer", "docs_qa"}
+    assert session.specialists["research_lead"] == ("researcher",)
+    assert session.specialists["builder"] == ("engineer", "software_eng")
+    assert session.specialists["reviewer"] == ("security", "cfo")
+    assert session.specialists["docs_qa"] == ("artifacts", "tests")
+    assert not (tmp_path / "runtime" / "wayalabs.db").exists()
+
+
+def test_package_does_not_import_agents_models_or_deploys():
+    forbidden = {
+        "agents",
+        "anthropic",
+        "flask",
+        "graph_architecture",
+        "httpx",
+        "langchain",
+        "openai",
+        "requests",
+        "socket",
+        "subprocess",
+        "urllib",
+    }
+    imported: set[str] = set()
+    for path in PACKAGE.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".", 1)[0])
+        source = path.read_text(encoding="utf-8").lower()
+        assert "you are " not in source
+        assert "system prompt" not in source
+    assert imported.isdisjoint(forbidden)
+
+
+def test_queue_persists_fields_and_follows_runtime_dir(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("APP_RUNTIME_DIR", str(runtime))
+    queue = TaskQueue(seed=False)
+    assert queue.path == runtime / "wayalabs.db"
+    assert queue.rejections.path == runtime / "rejections.jsonl"
+    assert set(STATUSES) == {"todo", "in_progress", "review", "done", "blocked"}
+    task = queue.add(
+        title="Record the phase 1 queue contract",
+        owner_agent="docs_qa",
+        acceptance_criteria=CRITERIA,
+        artifact_links=["notes/queue-contract.txt"],
+        score=1,
+        category="dev_tool",
+    )
+    queue.add_artifact(task["id"], "notes/queue-contract.txt")
+    queue.add_artifact(task["id"], "notes/second.txt")
+    reopened = TaskQueue(seed=False)
+    stored = reopened.get(task["id"])
+    assert stored["title"] == "Record the phase 1 queue contract"
+    assert stored["owner_agent"] == "docs_qa"
+    assert stored["principal"] == "wayalabs"
+    assert stored["status"] == "todo"
+    assert stored["acceptance_criteria"] == CRITERIA
+    assert stored["artifact_links"] == ["notes/queue-contract.txt", "notes/second.txt"]
+    assert stored["score"] == 1
+    with pytest.raises(ValueError, match="specialist"):
+        queue.add(
+            title="Hand this to the chief executive",
+            owner_agent="ceo",
+            acceptance_criteria=CRITERIA,
+            score=1,
+        )
+    with pytest.raises(ValueError, match="client company"):
+        queue.add(
+            title="Run a client company scenario",
+            owner_agent="builder",
+            acceptance_criteria=CRITERIA,
+            principal="Amazon Granite LLC",
+            score=1,
+        )
+
+
+def test_seed_is_ai_factory_in_progress_and_echo_plan_only(tmp_path):
+    queue = _queue(tmp_path, seed=True)
+    factory = queue.get("ai-factory")
+    echo = queue.get("echo-hosting-plan")
+    assert factory["status"] == "in_progress"
+    assert factory["owner_agent"] == "builder"
+    assert factory["artifact_links"] == ["0xwaya/wayalabs/prototypes/ai-factory"]
+    assert "not finished" in factory["acceptance_criteria"]
+    assert "0xwaya/wayalabs" in factory["acceptance_criteria"]
+    assert "prototypes/ai-factory" in factory["acceptance_criteria"]
+    assert echo["status"] == "todo"
+    assert echo["owner_agent"] == "research_lead"
+    assert echo["estimate"] is None
+    criteria = echo["acceptance_criteria"]
+    assert "hosting plan" in criteria
+    assert "OpenClaw Echo" in criteria
+    assert "Oracle free tier has expired" in criteria
+    assert "regional capacity is insufficient" in criteria
+    assert "Do not deploy Echo." in criteria
+    assert "Do not choose a host." in criteria
+    assert queue.active()["id"] == "ai-factory"
+    again = TaskQueue(queue.path, seed=True)
+    assert [task["id"] for task in again.list_tasks()] == ["ai-factory", "echo-hosting-plan"]
+
+
+def test_open_task_is_continued_before_any_other_estimate(tmp_path):
+    session, loop = start(tmp_path / "wayalabs.db")
+    assert session.principal == "wayalabs"
+    assert session.is_client_company is False
+    step = loop.step(estimate="switch to the echo plan")
+    assert step["action"] == "continue"
+    assert step["task"]["id"] == "ai-factory"
+    assert loop.queue.get("echo-hosting-plan")["status"] == "todo"
+    assert loop.queue.get("echo-hosting-plan")["estimate"] is None
+
+
+def test_estimate_precedes_assign_review_and_ship(tmp_path):
+    queue = _queue(tmp_path)
+    low = queue.add(
+        title="Lower scored notes task",
+        owner_agent="docs_qa",
+        acceptance_criteria=CRITERIA,
+        score=1,
+    )
+    queued = queue.add(
+        title="Already estimated side task",
+        owner_agent="docs_qa",
+        acceptance_criteria=CRITERIA,
+        score=0,
+        estimate="one private iteration",
+    )
+    high = queue.add(
+        title="Higher scored bridge task",
+        owner_agent="builder",
+        acceptance_criteria=CRITERIA,
+        score=5,
+        category="integration_bridge",
+    )
+    loop = Loop(queue)
+    waiting = loop.step()
+    assert waiting["action"] == "estimate_required"
+    assert waiting["task"]["id"] == high["id"]
+    with pytest.raises(ValueError, match="Estimate"):
+        queue.assign(high["id"])
+    estimated = loop.step(estimate="one private iteration")
+    assert estimated["action"] == "estimate"
+    assert estimated["task"]["status"] == "todo"
+    assert estimated["task"]["estimate"] == "one private iteration"
+    assigned = loop.step()
+    assert assigned["action"] == "assign"
+    assert assigned["task"]["status"] == "in_progress"
+    assert queue.get(low["id"])["status"] == "todo"
+    assert loop.step()["action"] == "continue"
+    with pytest.raises(ValueError, match="already open"):
+        queue.assign(queued["id"])
+    with pytest.raises(ValueError, match="from review"):
+        loop.ship(high["id"])
+    reviewing = loop.submit_for_review(high["id"])
+    assert reviewing["status"] == "review"
+    assert loop.step()["action"] == "continue"
+    assert loop.step()["task"]["id"] == high["id"]
+    shipped = loop.ship(high["id"], "Meets the acceptance criteria.")
+    assert shipped["status"] == "done"
+    assert shipped["decision"] == "ship"
+    assert queue.rejections.read() == []
+    assert loop.step()["action"] == "estimate_required"
+    assert loop.step()["task"]["id"] == low["id"]
+
+
+def test_block_parks_the_open_task(tmp_path):
+    queue = _queue(tmp_path)
+    first = queue.add(
+        title="First private patch",
+        owner_agent="builder",
+        acceptance_criteria=CRITERIA,
+        score=2,
+        estimate="one private iteration",
+    )
+    second = queue.add(
+        title="Second private patch",
+        owner_agent="builder",
+        acceptance_criteria=CRITERIA,
+        score=1,
+        estimate="one private iteration",
+    )
+    loop = Loop(queue)
+    assert loop.step()["task"]["id"] == first["id"]
+    blocked = loop.block(first["id"], "Waiting on a private input that is not here.")
+    assert blocked["status"] == "blocked"
+    assert blocked["blocked_reason"].startswith("Waiting on")
+    assert queue.active() is None
+    nxt = loop.step()
+    assert nxt["action"] == "assign"
+    assert nxt["task"]["id"] == second["id"]
+
+
+def test_score_rejects_are_logged_once_and_not_readded(tmp_path):
+    log = RejectionLog(tmp_path / "rejections.jsonl")
+    rejected = score_proposal(_proposal(genuine_gap=False, gap_evidence=""), log)
+    assert rejected.accepted is False
+    assert rejected.score == 2
+    assert GAP_REASON in rejected.reasons
+    assert rejected.already_rejected is False
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    stored = json.loads(lines[0])
+    assert stored["key"] == "ledger bridge for shop invoices"
+    assert stored["category"] == "integration_bridge"
+    again = score_proposal(_proposal(), log)
+    assert again.accepted is False
+    assert again.already_rejected is True
+    assert log.path.read_text(encoding="utf-8").splitlines() == lines
+    generic = score_proposal(
+        _proposal(title="Generic user tool", daily_user="everyone"),
+        log,
+    )
+    assert generic.accepted is False
+    assert USER_REASON in generic.reasons
+    edward = score_proposal(
+        _proposal(title="Founder only tool", daily_user="Edward Mercado"),
+        log,
+    )
+    assert USER_REASON in edward.reasons
+    unsold = score_proposal(
+        _proposal(title="Needs a personal seller", sells_without_edward=False),
+        log,
+    )
+    assert SELL_REASON in unsold.reasons
+    wrong = score_proposal(_proposal(title="Mystery category", category="marketplace"), log)
+    assert wrong.accepted is False
+    assert CATEGORY_REASON in wrong.reasons
+    assert set(CATEGORIES) == {"saas", "dev_tool", "integration_bridge"}
+
+
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_each_category_can_be_accepted(tmp_path, category):
+    queue = _queue(tmp_path)
+    outcome = Loop(queue).propose(
+        _proposal(title=f"{category} for evening invoice posting", category=category),
+        owner="builder",
+        acceptance_criteria=CRITERIA,
+    )
+    assert outcome["action"] == "accept"
+    assert outcome["score"]["score"] == 3
+    assert outcome["task"]["status"] == "todo"
+    assert outcome["task"]["category"] == category
+    assert outcome["task"]["owner_agent"] == "builder"
+    assert queue.rejections.read() == []
+
+
+def test_reject_decision_is_recorded_and_blocks_the_same_proposal(tmp_path):
+    queue = _queue(tmp_path)
+    added = Loop(queue).propose(
+        _proposal(),
+        owner="builder",
+        acceptance_criteria=CRITERIA,
+    )
+    assert added["action"] == "accept"
+    task_id = added["task"]["id"]
+    loop = Loop(queue)
+    loop.step(estimate="one private iteration")
+    loop.step()
+    loop.submit_for_review(task_id)
+    rejected = loop.reject(task_id, "The gap is already covered by a ledger export.")
+    assert rejected["status"] == "done"
+    assert rejected["decision"] == "reject"
+    assert queue.active() is None
+    logged = queue.rejections.read()
+    assert len(logged) == 1
+    assert logged[0]["key"] == "ledger bridge for shop invoices"
+    second = loop.propose(
+        _proposal(gap_evidence="A longer note that would otherwise pass the gap check."),
+        owner="research_lead",
+        acceptance_criteria=CRITERIA,
+    )
+    assert second["action"] == "already_rejected"
+    assert second["task"] is None
+    assert len(queue.rejections.read()) == 1
+    assert queue.find_by_title("Ledger bridge for shop invoices")["decision"] == "reject"
+    assert loop.step()["action"] == "idle"
+
+
+def test_loop_does_not_use_the_network(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Wayalabs loop must not use the network")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    session, loop = start(tmp_path / "wayalabs.db")
+    assert session.scenario_kind == "wayalabs"
+    assert loop.step()["action"] == "continue"
+    outcome = loop.propose(
+        _proposal(title="Networkless notes", genuine_gap=False, gap_evidence=""),
+        owner="research_lead",
+        acceptance_criteria=CRITERIA,
+    )
+    assert outcome["action"] == "reject"
+    assert GAP_REASON in outcome["score"]["reasons"]
