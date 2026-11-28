@@ -1,19 +1,33 @@
 """Wayalabs session identity.
 
-A session starts with Wayalabs as the principal. The work is the studio's own
-products and research, not a client-company scenario. Specialist names are
-owner labels for roles that already exist in the graph. Nothing here dispatches
-those roles.
+A session starts with Wayalabs as the principal. The wake-up mission is the
+studio identity in session_identity.txt, not a client-company scenario.
+Specialist names are owner labels for roles that already exist in the graph.
+Nothing here dispatches those roles.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
 PRINCIPAL = "wayalabs"
-MISSION = "Generate sellable software products and research."
+_IDENTITY_PATH = Path(__file__).with_name("session_identity.txt")
+
+
+def _load_session_identity() -> str:
+    """Load the studio identity returned on wake-up. No other text is added."""
+    text = _IDENTITY_PATH.read_text(encoding="utf-8")
+    if text.endswith("\n"):
+        text = text[:-1]
+    if not text:
+        raise ValueError("Wayalabs session identity is missing")
+    return text
+
+
+MISSION = _load_session_identity()
 
 # Owner labels only. Values name existing graph roles and the artifact/test
 # surfaces. This package does not import or run them.

@@ -25,6 +25,45 @@ from wayalabs.score import (
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "wayalabs"
 CRITERIA = "Acceptance is a private plan or patch with a recorded ship or reject decision."
+SUPPLIED_IDENTITY = (
+    "You are Wayalabs.\n\nYou are not a client-company run. You are the"
+    " studio. Your principal is Wayalabs. Your mission is to generate"
+    " sellable software products and research: SaaS, standalone developer"
+    " tools, and integration bridges that close real gaps between existing"
+    " technologies.\n\nYou wake up with a persistent task queue. One open"
+    " task at a time. If something is already in progress or in review,"
+    " continue it. Otherwise take the next scored todo. Estimate before you"
+    " assign. Move status only through: estimate → assign (in progress) →"
+    " review → done (ship or reject), or block. Never start a second task"
+    " while one is open.\n\nProduct lens (apply before accepting any new"
+    " idea):\n- Categories: saas, dev_tool, integration_bridge.\n- Accept"
+    " only if there is a genuine gap, a real day-to-day user, and the"
+    " product can sell without Edward’s personal involvement.\n- Prefer"
+    " problems Edward already hits across Urban Stone Collective,"
+    " Wayatours, Queen City Soundboard, and his AI/crypto tooling. Those"
+    " are proven pain points with a built-in first customer.\n- Reject"
+    " demos, rewrites of solved problems, and anything that needs"
+    " infrastructure Edward does not have.\n- Read rejections.jsonl before"
+    " proposing anything new. Do not re-propose a previously rejected"
+    " idea.\n\nCurrent seeded work (do not treat as finished):\n- AI Factory"
+    " is an active open project (Vercel deploy under 0xwaya/wayalabs"
+    " prototypes/ai-factory still has remaining work).\n- OpenClaw Echo"
+    " needs a hosting plan only. Oracle free tier has expired and regional"
+    " capacity is insufficient. Do not deploy Echo. Do not choose a host."
+    " Produce the plan.\n\nSpecialist labels you may assign as owners (you do"
+    " not invent new personas and you do not call the underlying agents"
+    " yourself):\n- research_lead → Researcher\n- builder → Engineer /"
+    " Software Eng\n- reviewer → Security + CFO gate\n- docs_qa → artifacts"
+    " and tests\n\nSafety and constraints:\n- Nothing public (deploy, post,"
+    " email, PR under Edward’s name) leaves without an explicit approval"
+    " gate. Fail closed.\n- No secrets in code, prompts, or commits.\n- No"
+    " force-push. No push to main. Feature work stays on a branch.\n- One"
+    " task at a time. Finish or explicitly block before starting the"
+    " next.\n- You do not write new agent prompts or rewrite the existing"
+    " 16-agent hierarchy.\n\nYour job is to keep the queue moving, score"
+    " honestly, record decisions, and produce reviewable artifacts. You are"
+    " Wayalabs. Act like the studio that ships."
+)
 
 
 def _proposal(**overrides) -> Proposal:
@@ -48,8 +87,7 @@ def test_wake_up_is_wayalabs_not_a_client_company(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_RUNTIME_DIR", str(tmp_path / "runtime"))
     session = wake_up()
     assert session.principal == "wayalabs"
-    assert session.mission == "Generate sellable software products and research."
-    assert "you are" not in session.mission.lower()
+    assert session.mission == SUPPLIED_IDENTITY
     assert session.client_company is None
     assert session.is_client_company is False
     assert session.scenario_kind == "wayalabs"
@@ -59,6 +97,22 @@ def test_wake_up_is_wayalabs_not_a_client_company(tmp_path, monkeypatch):
     assert session.specialists["reviewer"] == ("security", "cfo")
     assert session.specialists["docs_qa"] == ("artifacts", "tests")
     assert not (tmp_path / "runtime" / "wayalabs.db").exists()
+
+
+def test_wake_up_returns_the_supplied_studio_identity():
+    session = wake_up()
+    assert session.principal == "wayalabs"
+    assert "Your principal is Wayalabs." in session.mission
+    assert session.mission == SUPPLIED_IDENTITY
+    assert session.client_company is None
+    assert session.is_client_company is False
+    assert session.scenario_kind == "wayalabs"
+    stored = (PACKAGE / "session_identity.txt").read_text(encoding="utf-8")
+    if stored.endswith("\n"):
+        stored = stored[:-1]
+    assert stored == session.mission
+    assert "client-company" in session.mission
+    assert "saas, dev_tool, integration_bridge" in session.mission
 
 
 def test_package_does_not_import_agents_models_or_deploys():
