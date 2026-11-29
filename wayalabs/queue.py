@@ -81,20 +81,6 @@ _SEED = (
         "score": 3,
         "category": None,
     },
-    {
-        "id": "echo-hosting-plan",
-        "title": "OpenClaw Echo hosting plan",
-        "owner_agent": "research_lead",
-        "status": "todo",
-        "acceptance_criteria": (
-            "Produce a hosting plan for OpenClaw Echo. Oracle free tier has expired "
-            "and regional capacity is insufficient. Do not deploy Echo. Do not choose a host."
-        ),
-        "artifact_links": [],
-        "estimate": None,
-        "score": 2,
-        "category": None,
-    },
 )
 
 
@@ -183,7 +169,7 @@ class TaskQueue:
         return db
 
     def seed_backlog(self) -> list[dict]:
-        """Insert the AI Factory and Echo plan tasks when the store is empty."""
+        """Insert the AI Factory task when the store is empty."""
         now = _timestamp()
         detail = json.dumps({"source": "backlog_seed", "note": "Backlog order. Not a model score."})
         with closing(self.connect()) as db, db:

@@ -47,10 +47,7 @@ SUPPLIED_IDENTITY = (
     " proposing anything new. Do not re-propose a previously rejected"
     " idea.\n\nCurrent seeded work (do not treat as finished):\n- AI Factory"
     " is an active open project (Vercel deploy under 0xwaya/wayalabs"
-    " prototypes/ai-factory still has remaining work).\n- OpenClaw Echo"
-    " needs a hosting plan only. Oracle free tier has expired and regional"
-    " capacity is insufficient. Do not deploy Echo. Do not choose a host."
-    " Produce the plan.\n\nSpecialist labels you may assign as owners (you do"
+    " prototypes/ai-factory still has remaining work).\n\nSpecialist labels you may assign as owners (you do"
     " not invent new personas and you do not call the underlying agents"
     " yourself):\n- research_lead → Researcher\n- builder → Engineer /"
     " Software Eng\n- reviewer → Security + CFO gate\n- docs_qa → artifacts"
@@ -186,40 +183,28 @@ def test_queue_persists_fields_and_follows_runtime_dir(tmp_path, monkeypatch):
         )
 
 
-def test_seed_is_ai_factory_in_progress_and_echo_plan_only(tmp_path):
+def test_seed_is_ai_factory_in_progress_only(tmp_path):
     queue = _queue(tmp_path, seed=True)
     factory = queue.get("ai-factory")
-    echo = queue.get("echo-hosting-plan")
     assert factory["status"] == "in_progress"
     assert factory["owner_agent"] == "builder"
     assert factory["artifact_links"] == ["0xwaya/wayalabs/prototypes/ai-factory"]
     assert "not finished" in factory["acceptance_criteria"]
     assert "0xwaya/wayalabs" in factory["acceptance_criteria"]
     assert "prototypes/ai-factory" in factory["acceptance_criteria"]
-    assert echo["status"] == "todo"
-    assert echo["owner_agent"] == "research_lead"
-    assert echo["estimate"] is None
-    criteria = echo["acceptance_criteria"]
-    assert "hosting plan" in criteria
-    assert "OpenClaw Echo" in criteria
-    assert "Oracle free tier has expired" in criteria
-    assert "regional capacity is insufficient" in criteria
-    assert "Do not deploy Echo." in criteria
-    assert "Do not choose a host." in criteria
     assert queue.active()["id"] == "ai-factory"
     again = TaskQueue(queue.path, seed=True)
-    assert [task["id"] for task in again.list_tasks()] == ["ai-factory", "echo-hosting-plan"]
+    assert [task["id"] for task in again.list_tasks()] == ["ai-factory"]
 
 
 def test_open_task_is_continued_before_any_other_estimate(tmp_path):
     session, loop = start(tmp_path / "wayalabs.db")
     assert session.principal == "wayalabs"
     assert session.is_client_company is False
-    step = loop.step(estimate="switch to the echo plan")
+    step = loop.step(estimate="switch to another task")
     assert step["action"] == "continue"
     assert step["task"]["id"] == "ai-factory"
-    assert loop.queue.get("echo-hosting-plan")["status"] == "todo"
-    assert loop.queue.get("echo-hosting-plan")["estimate"] is None
+    assert [t["id"] for t in loop.queue.list_tasks()] == ["ai-factory"]
 
 
 def test_estimate_precedes_assign_review_and_ship(tmp_path):

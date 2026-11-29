@@ -13,7 +13,6 @@ Product lens (apply before accepting any new idea):
 
 Current seeded work (do not treat as finished):
 - AI Factory is an active open project (Vercel deploy under 0xwaya/wayalabs prototypes/ai-factory still has remaining work).
-- OpenClaw Echo needs a hosting plan only. Oracle free tier has expired and regional capacity is insufficient. Do not deploy Echo. Do not choose a host. Produce the plan.
 
 Specialist labels you may assign as owners (you do not invent new personas and you do not call the underlying agents yourself):
 - research_lead → Researcher
