@@ -2,7 +2,7 @@
 
 # Core LangGraph dependencies
 langgraph>=0.0.40
-langgraph-checkpoint-sqlite>=1.0.0
+langgraph-checkpoint-sqlite>=3.1.2
 
 # Optional: PostgreSQL checkpointing (production)
 # langgraph-checkpoint-postgres>=1.0.0
