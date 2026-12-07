@@ -7,7 +7,7 @@ Werkzeug==3.1.5  # CVE-2026-21860 fix: upgraded from 3.0.1
 
 # Real-time Communication
 flask-socketio==5.5.1
-python-socketio==5.12.1
+python-socketio==5.16.2
 
 # Data Validation and Models
 pydantic>=2.7.4
